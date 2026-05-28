@@ -228,26 +228,32 @@ Or: System Settings → Network → Keep awake settings
 
 ---
 
-### "Tailscale drops connection when switching Wi-Fi"
+### "Connection drops when switching Wi-Fi / phone sleeps"
 
-**Known issue with mobile.** Fix:
+**This is the #1 mobile pain point with plain SSH — and the real fix is mosh.**
 
-1. **Option A:** Use Termius's auto-reconnect feature
-   - In Termius settings, enable "Auto-reconnect"
+Plain SSH runs over TCP, so any IP change (Wi-Fi↔cell), phone sleep, or lossy link kills the connection and forces a manual reconnect + `tmux attach`. TMUX keeps the *session* alive on the Mac, but it can't keep the *connection* alive — that's a different layer.
 
-2. **Option B:** Add to `~/.tmux.conf` (recreates command every 30 sec):
+**The fix: use mosh (see SETUP.md Part 2B).** mosh runs over UDP and resumes automatically across IP changes, sleep, and packet loss, with instant local echo. If you're hitting this issue, you're almost certainly still connecting over plain SSH.
+
+```bash
+# On Mac
+brew install mosh
+
+# From phone, connect with mosh instead of ssh
+mosh username@100.64.x.x -- tmux attach -t work
+```
+
+**If you can't use mosh** (e.g., a client without mosh support), these are weaker mitigations:
+
+1. **Option A:** Use your client's auto-reconnect feature (Termius: enable "Auto-reconnect"). This still drops the live session — it just reconnects faster.
+
+2. **Option B:** Always run inside TMUX so a dropped connection doesn't lose your work — reattach with `tmux attach -t work` after reconnecting.
+
+3. **Option C:** Run the keep-alive script so the TMUX session is recreated after Mac reboots:
    ```bash
-   set -g status-interval 1
-   set -g status-right '#(echo "keeping alive")'
-   ```
-
-3. **Option C:** Run keep-alive script
-   ```bash
-   # Copy from repo
    cp scripts/keepalive.sh ~/bin/
    chmod +x ~/bin/keepalive.sh
-
-   # Add to crontab
    (crontab -l 2>/dev/null; echo "*/2 * * * * ~/bin/keepalive.sh") | crontab -
    ```
 
@@ -266,6 +272,66 @@ Or: System Settings → Network → Keep awake settings
 /Applications/Tailscale.app/Contents/MacOS/Tailscale up
 # Follow the URL in terminal
 ```
+
+---
+
+## mosh Issues
+
+### "mosh: command not found" or "Nothing received from remote"
+
+**Cause:** `mosh-server` isn't installed on the Mac, or the UDP path isn't open.
+
+**Fix:**
+```bash
+# 1. Confirm mosh-server is installed on the Mac
+which mosh-server
+# If missing:
+brew install mosh
+
+# 2. Confirm the SSH handshake itself works (mosh uses SSH to start)
+ssh username@100.64.x.x   # must succeed first
+
+# 3. Confirm Tailscale is up on both ends (mosh's UDP rides the tailnet)
+/Applications/Tailscale.app/Contents/MacOS/Tailscale status
+```
+
+If SSH works but mosh hangs on "Nothing received from remote," the UDP port range (60000–61000) isn't reaching the Mac. Over Tailscale this should "just work" — verify both devices show as connected in `tailscale status` and that you're connecting to the `100.64.x.x` address, not a LAN/public IP.
+
+---
+
+### "mosh connects but PATH is wrong / mosh-server not found on Mac"
+
+**Cause:** Non-login shells don't always include Homebrew's bin dir, so SSH can't find `mosh-server`.
+
+**Fix:** Point your client at the absolute server path, or add Homebrew to your PATH.
+```bash
+# Tell the client which server binary to use (Blink: --server flag; Termius: "Mosh server command" field)
+mosh --server=/opt/homebrew/bin/mosh-server username@100.64.x.x   # Apple Silicon
+mosh --server=/usr/local/bin/mosh-server  username@100.64.x.x     # Intel
+
+# Or ensure your shell rc exports it:
+echo 'export PATH="/opt/homebrew/bin:$PATH"' >> ~/.zshrc
+```
+
+---
+
+### "Garbled characters / weird symbols in mosh"
+
+**Cause:** Locale not set to UTF-8 (mosh is strict about this).
+
+**Fix:**
+```bash
+# On Mac, set a UTF-8 locale in your shell rc
+echo 'export LC_ALL=en_US.UTF-8' >> ~/.zshrc
+echo 'export LANG=en_US.UTF-8'   >> ~/.zshrc
+```
+Also make sure your client isn't forwarding a non-UTF-8 `LANG`.
+
+---
+
+### "Can't scroll back in mosh"
+
+**Not a bug — mosh has no native scrollback.** This is exactly why you run TMUX inside mosh: use TMUX copy-mode (`Ctrl-a [`, then arrow/PageUp) for scrollback. Always `tmux attach` after connecting.
 
 ---
 
@@ -446,6 +512,8 @@ tmux show-environment
 netstat -an | grep 22
 ps aux | grep sshd
 ps aux | grep tmux
+which mosh-server          # mosh installed?
+ps aux | grep mosh-server  # any live mosh sessions?
 
 # 5. System info
 uname -a

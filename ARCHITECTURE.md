@@ -9,13 +9,15 @@ How Remote Terminal Bridge works, and why it's secure.
 │  Your Mac   │
 │  (Tailscale │
 │   daemon +  │
-│   SSH on    │
-│   100.64.x  │
-│   address)  │
+│   sshd +    │
+│ mosh-server │
+│   on        │
+│   100.64.x) │
 └──────┬──────┘
        │
    WireGuard Encryption
    (Tailscale VPN)
+   carries mosh UDP
        │
   Private Mesh Network
   100.64.0.0/10
@@ -24,9 +26,9 @@ How Remote Terminal Bridge works, and why it's secure.
 ┌──────┴──────┐
 │ Your Phone  │
 │ (Tailscale  │
-│  app +      │
-│ Termius SSH │
-│  client)    │
+│  app + mosh │
+│  client +   │
+│  TMUX)      │
 └─────────────┘
 ```
 
@@ -98,6 +100,42 @@ SSH handshake:
 - Challenge-response prevents key exposure
 - Ed25519 keys are modern (better than RSA)
 - Password auth is supported but less secure (can be sniffed if typed slowly)
+
+---
+
+## Layer 2.5: Connection Resilience (mosh)
+
+**What it does:** Keeps the *connection* alive on a mobile device that constantly sleeps and roams between networks.
+
+**The problem it solves:** Plain SSH runs over a TCP connection bound to a specific client IP and socket. When your phone sleeps, switches from Wi-Fi to cellular, or hits a lossy link, that TCP connection breaks — and SSH has no way to recover it. You're dropped and must reconnect (and re-`tmux attach`) by hand. TMUX keeps the *session* alive on the Mac, but it cannot keep the *connection* alive; that's a separate layer.
+
+**How mosh works:**
+1. mosh uses SSH **once**, just to authenticate and launch `mosh-server` on the Mac.
+2. `mosh-server` opens a UDP port (default range **60000–61000**) and tells the client.
+3. The session then runs over UDP using the **State Synchronization Protocol (SSP)** — an object-synchronization protocol that syncs *screen state*, not a byte stream.
+4. Because SSP is connectionless (UDP) and identifies the session by a cryptographic key rather than an IP/port tuple, the client can change IPs, sleep, and resume seamlessly. The server just keeps sending screen diffs to wherever the client now is.
+
+```
+SSH (TCP):                         mosh (UDP + SSP):
+─────────────                      ──────────────────
+Phone IP changes  → connection     Phone IP changes  → session continues
+                     dies            (SSP re-syncs to new IP)
+Phone sleeps      → connection     Phone sleeps      → session continues
+                     times out        (resumes on wake)
+Lossy link        → stalls/hangs   Lossy link        → predictive local echo,
+                                      heals on recovery
+```
+
+**Predictive local echo:** mosh echoes your keystrokes immediately based on a prediction of what the server will do, then reconciles when the server's authoritative state arrives. On high-latency mobile links this makes typing feel instant instead of laggy.
+
+**Encryption:** mosh's SSP is independently encrypted (AES-128-OCB) using a key exchanged over the initial SSH session. So even before Tailscale, the mosh stream is encrypted end-to-end.
+
+**Why it's secure here:**
+- The mosh UDP travels **inside the Tailscale tunnel** to the Mac's `100.64.x.x` address. No port is exposed to the public internet.
+- It's double-encrypted, like SSH: mosh's own AES-128-OCB **plus** Tailscale's WireGuard.
+- Authentication still happens via SSH keys (the mosh handshake rides SSH).
+
+**What mosh does *not* do:** It has no scrollback buffer and no window/pane multiplexing. That's TMUX's job — which is why you run TMUX *inside* mosh. mosh = resilient pipe; TMUX = persistent, multiplexed session.
 
 ---
 
@@ -316,30 +354,37 @@ Phone sees it too (shared pane)
 - ❌ Overkill for CLI work
 - ❌ Resource intensive on Mac
 
-### Alternative 2: iSSH or Termius Pro
-- ✅ User-friendly
-- ❌ Still need SSH infrastructure
-- ❌ Pro tier costs money
-- (This setup uses free Termius tier)
+### Alternative 2: Plain SSH (no mosh)
+- ✅ Zero extra install
+- ❌ Connection dies on every phone sleep / network roam (the core mobile problem)
+- ❌ No predictive local echo — laggy typing on high-latency links
+- (This setup uses mosh specifically to fix these)
 
-### Alternative 3: Custom Mobile App
+### Alternative 3: iSSH or Termius Pro
+- ✅ User-friendly
+- ❌ Still need SSH/mosh infrastructure underneath
+- ❌ Pro tier costs money
+- (This setup works on free client tiers)
+
+### Alternative 4: Custom Mobile App
 - ✅ Polished UX
 - ❌ Requires development effort
 - ❌ Requires app store approval
 - ❌ Maintenance burden
 
-### Alternative 4: OpenVPN + SSH
+### Alternative 5: OpenVPN + SSH
 - ✅ Works
 - ❌ More complex than Tailscale
 - ❌ Slower performance
 - ❌ More manual configuration
 
-**Why Tailscale + Termius + TMUX wins:**
+**Why Tailscale + mosh + TMUX wins:**
 - Minimal moving parts
-- Free tier is generous
+- Free (mosh, SSH, TMUX are free; client free tiers suffice)
 - Works immediately without setup
 - Transparent & auditable
-- Uses proven protocols (WireGuard, SSH)
+- Uses proven protocols (WireGuard, SSH, mosh/SSP)
+- Resilient to the realities of mobile (sleep, roaming, lossy links)
 - No vendor lock-in
 
 ---
@@ -555,13 +600,22 @@ TMUX doesn't save:
 └──────────────────────────────────────────────────────────┘
                            ↓
 ┌──────────────────────────────────────────────────────────┐
-│  SSH LAYER (Authentication + Encryption)                 │
+│  SSH LAYER (Authentication — handshake only)             │
 │  ──────────────────────────────────────────              │
-│  Phone         SSH Client                                │
+│  Phone         mosh client                               │
 │     ↓                                                    │
-│  Termius ←→ SSH Connection ←→ Mac SSH Daemon            │
-│     ↑           (ed25519)         ↑                      │
-│     └─ User verified ─────────────┘ SSH Authorized Keys │
+│  Client ←→ SSH handshake ←→ Mac SSH Daemon              │
+│     ↑         (ed25519)         ↑  launches mosh-server  │
+│     └─ User verified ───────────┘ SSH Authorized Keys   │
+└──────────────────────────────────────────────────────────┘
+                           ↓
+┌──────────────────────────────────────────────────────────┐
+│  MOSH LAYER (Connection Resilience)                      │
+│  ─────────────────────────────────────                   │
+│  Phone        mosh client         mosh-server (Mac)      │
+│     ↓              ↓ UDP 60000-61000   ↓                 │
+│  SSP screen-state sync (AES-128-OCB), survives IP change,│
+│  sleep, and packet loss · predictive local echo          │
 └──────────────────────────────────────────────────────────┘
                            ↓
 ┌──────────────────────────────────────────────────────────┐

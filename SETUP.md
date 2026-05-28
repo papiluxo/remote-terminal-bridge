@@ -6,7 +6,8 @@ Complete, step-by-step instructions for setting up Remote Terminal Bridge.
 
 - **Mac** (macOS 10.14+)
 - **iPhone or Android phone**
-- **Accounts**: Free Tailscale account + Termius account (free tier fine)
+- **Accounts**: Free Tailscale account
+- **A mosh-capable terminal client**: Blink Shell (iOS, recommended), Termius (iOS/Android), or Secure ShellFish (iOS). Free tiers are fine. See the README's Recommended Clients table.
 - **Basic terminal comfort** (cd, chmod, etc.)
 
 ---
@@ -68,6 +69,31 @@ sudo systemsetup -getremotelogin
 netstat -an | grep 22
 # Look for: tcp4       0      0  127.0.0.1.22           LISTEN
 ```
+
+---
+
+## Part 2B: Install mosh on Mac
+
+mosh (mobile shell) is what makes this setup survive a phone that constantly sleeps and roams between Wi-Fi and cellular. Plain SSH drops its connection on every sleep/roam; mosh rides over UDP and resumes automatically, with instant local echo.
+
+```bash
+brew install mosh
+```
+
+**How mosh works here:**
+1. Your client connects over SSH once (port 22) to authenticate and launch `mosh-server` on the Mac.
+2. `mosh-server` picks a UDP port (default range **60000–61000**) and hands control to the client.
+3. From then on, the session runs over UDP — surviving IP changes, sleep, and packet loss.
+
+**Over Tailscale, there's nothing extra to open:** the UDP traffic goes to your Mac's `100.64.x.x` tailnet address and rides inside the WireGuard tunnel. It stays exactly as private as your SSH — no public firewall hole.
+
+**Verify mosh is installed:**
+```bash
+which mosh-server
+# /opt/homebrew/bin/mosh-server  (Apple Silicon) or /usr/local/bin/mosh-server (Intel)
+```
+
+> **mosh and TMUX are complementary.** mosh keeps the *connection* alive; TMUX keeps the *session* alive on the Mac (and gives scrollback + windows, which mosh lacks on its own). You want both — set up TMUX in Part 5 and always attach to it after connecting via mosh.
 
 ---
 
@@ -136,6 +162,13 @@ cat ~/.ssh/id_ed25519
 1. Tap the "Mac" host
 2. You should be connected to your Mac terminal
 3. Type `whoami` — should print your username
+
+**Enable mosh for this host:**
+- **Blink Shell**: connect with `mosh user@100.64.x.x` instead of `ssh` (or save a host and use the mosh toggle).
+- **Termius**: open the host's settings and toggle **Mosh** on. Termius then uses the SSH credentials above for the handshake and switches to mosh automatically.
+- **Secure ShellFish**: enable **Mosh** in the connection's settings.
+
+The first connection still authenticates over SSH (port 22). After that, the live session runs over mosh's UDP.
 
 ---
 
@@ -219,15 +252,17 @@ tmux list-sessions
 
 ## Part 7: Connect from Phone
 
-**On your phone in Termius:**
+**On your phone in your client:**
 
-1. Tap the **"Mac"** host (that you configured in Part 4)
-2. You're connected to your Mac terminal
+1. Connect to the **"Mac"** host over mosh (configured in Part 4)
+2. You're connected to your Mac terminal — and the connection will now survive sleep/roaming
 3. Type:
    ```bash
    tmux attach -t work
    ```
 4. You're now in your TMUX session!
+
+**Tip:** In Blink you can do both in one command — `mosh user@100.64.x.x -- tmux attach -t work` — so you land straight in your session.
 
 **Test it:**
 ```bash
@@ -268,7 +303,7 @@ sudo defaults read /Library/Preferences/com.apple.alf globalstate
 # Should return: 1 (on)
 ```
 
-Firewall allows SSH on the Tailscale network automatically (since Tailscale is trusted).
+Firewall allows SSH (and mosh's UDP) on the Tailscale network automatically, since Tailscale is a trusted interface. You do **not** need to open ports 60000–61000 to the public internet — mosh's UDP only travels inside the tailnet.
 
 ---
 
@@ -304,8 +339,10 @@ tmux new-session -s work -d  # -d runs in background
 - [ ] Tailscale running on Mac and phone
 - [ ] `tailscale status` shows Mac with `100.64.x.x` IP
 - [ ] SSH enabled on Mac (`sudo systemsetup -getremotelogin` returns "On")
-- [ ] SSH key in Termius
-- [ ] Termius can connect to Mac host
+- [ ] mosh installed on Mac (`which mosh-server` returns a path)
+- [ ] SSH key in your client
+- [ ] Client can connect to Mac host over mosh
+- [ ] Connection survives a test: connect via mosh, lock the phone for 30s, unlock — session resumes with no reconnect
 - [ ] TMUX session created: `tmux list-sessions` shows "work"
 - [ ] Can attach from phone: `tmux attach -t work`
 - [ ] Can detach and reattach: `Ctrl-a d`, then `tmux attach -t work`
@@ -358,6 +395,10 @@ See [TROUBLESHOOTING.md](TROUBLESHOOTING.md) for more issues.
 # Tailscale
 /Applications/Tailscale.app/Contents/MacOS/Tailscale status
 
+# mosh (connect — survives sleep/roaming)
+mosh username@100.64.x.x                          # Connect via mosh
+mosh username@100.64.x.x -- tmux attach -t work   # Connect + attach in one shot
+
 # TMUX
 tmux new-session -s <name>        # Create session
 tmux attach -t <name>              # Join session
@@ -365,6 +406,6 @@ tmux list-sessions                 # List all
 tmux kill-session -t <name>        # Kill session
 Ctrl-a d                            # Detach (inside TMUX)
 
-# SSH (for debugging)
+# SSH (for debugging the handshake)
 ssh -i ~/.ssh/id_ed25519 username@100.64.x.x
 ```
