@@ -12,6 +12,31 @@ Complete, step-by-step instructions for setting up Remote Terminal Bridge.
 
 ---
 
+## Modes & Options (bridge.conf)
+
+The bridge is configured through a single file, `bridge.conf`, that every script reads. Before running anything:
+
+```bash
+cp config/bridge.conf.example bridge.conf
+# Edit bridge.conf to match your host and threat model
+./scripts/preflight.sh   # validates your config + the host (read-only, mutates nothing)
+./scripts/setup.sh       # applies it (idempotent — safe to re-run)
+```
+
+`bridge.conf` is gitignored — it is your local machine's settings, not the repo's.
+
+| Key | Default | Options | What it controls |
+|-----|---------|---------|-----------------|
+| `AUTH_MODE` | `system-sshd` | `system-sshd` / `tailscale-ssh` | How the phone authenticates. `tailscale-ssh` requires the open-source `tailscaled` daemon (not the GUI app). |
+| `ENABLE_MOSH` | `true` | `true` / `false` | Install and use mosh for a resilient UDP connection that survives sleep and roaming. |
+| `TMUX_SOCKET` | `bridge` | any name / `default` | Dedicated tmux socket (`tmux -L bridge`) that fully isolates bridge sessions from any other tmux on the host. |
+| `TMUX_WINDOW_SIZE` | `latest` | `latest` / `largest` | Who controls window size when phone and desktop share a session. `latest` = last client wins; `largest` = biggest client always wins. |
+| `SECURITY_TIER` | `standard` | `standard` / `hardened` | `standard` = key-only SSH + tailnet ACLs + macOS app firewall. `hardened` = additionally pins SSH/mosh to the Tailscale tunnel interface via `pf-anchor.sh`. |
+| `PERSISTENCE` | `ephemeral` | `ephemeral` / `keepalive` | Whether a LaunchAgent recreates the tmux session after a reboot. |
+| `SESSION_NAME` | `work` | any string | The tmux session name the bridge creates and attaches. |
+
+---
+
 ## Part 1: Install Tailscale
 
 ### On Mac
@@ -37,7 +62,7 @@ You should see output like:
 100.64.123.45   yourcomputer          macOS  --  --
 ```
 
-That IP (`100.64.x.x`) is your Mac's private mesh IP. **Save this—you'll need it for Termius.**
+That IP (`100.64.x.x`) is your Mac's private mesh IP. **Save this — you'll need it for your phone client.**
 
 ### On Phone (iOS or Android)
 
@@ -50,31 +75,31 @@ That IP (`100.64.x.x`) is your Mac's private mesh IP. **Save this—you'll need 
 
 ## Part 2: Enable SSH on Mac
 
-macOS has SSH disabled by default. Enable it:
+macOS has SSH disabled by default. `setup.sh` enables it automatically via the launchctl method (headless-safe). To do it manually:
 
 ```bash
-# Check if SSH is running
-sudo systemsetup -getremotelogin
+# Enable the sshd socket (persists across reboots)
+sudo launchctl enable system/com.openssh.sshd
 
-# Enable SSH (if disabled)
-sudo systemsetup -setremotelogin on
-
-# Verify it's on
-sudo systemsetup -getremotelogin
-# Should print: "Remote Login: On"
+# Kick the running instance
+sudo launchctl kickstart -k system/com.openssh.sshd
 ```
+
+> **Why not `systemsetup -setremotelogin on`?** That command requires an interactive TTY and fails headlessly. See [PLATFORM-NOTES.md](PLATFORM-NOTES.md) §2 for the full explanation.
 
 **Verify SSH is listening:**
 ```bash
 netstat -an | grep 22
-# Look for: tcp4       0      0  127.0.0.1.22           LISTEN
+# Look for: tcp4       0      0  *.22           *.*        LISTEN
 ```
 
 ---
 
 ## Part 2B: Install mosh on Mac
 
-mosh (mobile shell) is what makes this setup survive a phone that constantly sleeps and roams between Wi-Fi and cellular. Plain SSH drops its connection on every sleep/roam; mosh rides over UDP and resumes automatically, with instant local echo.
+mosh (mobile shell) makes the connection survive a phone that constantly sleeps and roams between Wi-Fi and cellular. Plain SSH drops its connection on every sleep/roam; mosh rides over UDP and resumes automatically, with instant local echo.
+
+`setup.sh` installs mosh automatically when `ENABLE_MOSH=true`. To install manually:
 
 ```bash
 brew install mosh
@@ -93,78 +118,67 @@ which mosh-server
 # /opt/homebrew/bin/mosh-server  (Apple Silicon) or /usr/local/bin/mosh-server (Intel)
 ```
 
-> **mosh and TMUX are complementary.** mosh keeps the *connection* alive; TMUX keeps the *session* alive on the Mac (and gives scrollback + windows, which mosh lacks on its own). You want both — set up TMUX in Part 5 and always attach to it after connecting via mosh.
+> **mosh and tmux are complementary.** mosh keeps the *connection* alive; tmux keeps the *session* alive on the Mac (and gives scrollback + windows, which mosh lacks on its own). You want both — set up tmux in Part 5 and always attach to it after connecting via mosh.
 
 ---
 
-## Part 3: SSH Key Setup (Recommended)
+## Part 3: SSH Key Setup
 
-Using SSH keys is more secure than passwords. Here's how to set up key-based auth.
+> **Security model (important):** The keypair must be generated **on your phone**, not on the Mac. Only the public key travels to the Mac. The private key must never leave the phone. If you display or transfer a private key, treat it as compromised and regenerate.
 
-### Generate SSH Key on Mac (if you don't have one)
+### Generate the keypair on your phone
 
-```bash
-# Check if you already have a key
-ls ~/.ssh/id_ed25519  # Ed25519 (modern, recommended)
-ls ~/.ssh/id_rsa      # RSA (older, still fine)
+Use your phone's terminal client to generate the key:
 
-# If neither exists, generate Ed25519 key
-ssh-keygen -t ed25519 -C "your_email@example.com"
-# Press Enter for defaults (no passphrase for convenience on phone)
-# Files created: ~/.ssh/id_ed25519 (private) and ~/.ssh/id_ed25519.pub (public)
+- **Blink Shell** — run `ssh-keygen -t ed25519 -f ~/.ssh/id_bridge` in the Blink shell, or use Blink's built-in key generator (Settings → Keys → +) which can create a Secure-Enclave-backed key that is non-exportable and hardware-bound.
+- **Secure ShellFish** — Settings → SSH Keys → + → Generate Key. Optionally choose "Secure Enclave" key type for hardware binding.
+- **Termius** — Keychain → + → Generate. Select Ed25519.
+- **iSH (iOS)** or **any Linux environment on the phone** — `ssh-keygen -t ed25519 -f ~/.ssh/id_bridge`
+
+**Prefer a Secure-Enclave-backed key where your client supports it** — the private key never leaves the device's secure hardware, cannot be exported even if the phone is compromised.
+
+### Copy the public key to the Mac
+
+Display the **public** key on your phone (the `.pub` file — one line, starts with `ssh-ed25519` or similar):
+
+```
+# In Blink / iSH / your phone shell:
+cat ~/.ssh/id_bridge.pub
+# Example output:
+# ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI... user@phone
 ```
 
-### Add Public Key to Mac's Authorized Keys
+Copy that single line. Then on the Mac, run:
 
 ```bash
-# This lets you log in via SSH key instead of password
-cat ~/.ssh/id_ed25519.pub >> ~/.ssh/authorized_keys
-
-# Set permissions (important for SSH security)
-chmod 600 ~/.ssh/authorized_keys
-chmod 700 ~/.ssh
+./scripts/pubkey-add.sh "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI... user@phone"
 ```
 
-### Copy Private Key to Termius
+`pubkey-add.sh` validates the key with `ssh-keygen`, refuses any input that looks like a private key, sets correct permissions on `~/.ssh/authorized_keys`, and appends the key idempotently.
 
-**On Mac**, display your private key:
-```bash
-cat ~/.ssh/id_ed25519
-# Copy the entire output (including "-----BEGIN PRIVATE KEY-----" lines)
-```
-
-**On Phone in Termius:**
-1. Open **Termius**
-2. Go to **Keys** tab
-3. Tap **+** (add new key)
-4. **Name**: "Mac SSH Key"
-5. **Key Type**: Ed25519 (or RSA)
-6. **Paste** the private key from above
-7. Save
+> **Warning:** Never run `cat ~/.ssh/id_ed25519` (no `.pub`) and paste the output anywhere. That is your **private** key — displaying or transferring it is a serious security mistake. `pubkey-add.sh` will detect and refuse private-key input, but the safest approach is to never display the private key at all.
 
 ---
 
-## Part 4: Add SSH Host in Termius
+## Part 4: Add SSH Host in Your Phone Client
 
-**On your phone in Termius:**
+**In your phone client (Termius, Blink, etc.):**
 
-1. Tap **Hosts** tab
-2. Tap **+** (add new host)
-3. Fill in:
+1. Add a new host
+2. Fill in:
    - **Label**: "Mac" (or your computer name)
    - **Address**: Your Mac's Tailscale IP (from `tailscale status`, e.g., `100.64.123.45`)
    - **Port**: 22
    - **Username**: Your Mac username (e.g., `johnsonpampers`)
-   - **Authentication**: Select the SSH key you added above
-4. Tap **Save**
+   - **Authentication**: Select the SSH key you generated on your phone (Part 3)
+3. Save
 
 **Test connection:**
-1. Tap the "Mac" host
-2. You should be connected to your Mac terminal
-3. Type `whoami` — should print your username
+1. Connect to the "Mac" host
+2. Type `whoami` — should print your username
 
 **Enable mosh for this host:**
-- **Blink Shell**: connect with `mosh user@100.64.x.x` instead of `ssh` (or save a host and use the mosh toggle).
+- **Blink Shell**: connect with `mosh user@100.64.x.x` instead of `ssh` (or save a host with mosh toggled on).
 - **Termius**: open the host's settings and toggle **Mosh** on. Termius then uses the SSH credentials above for the handshake and switches to mosh automatically.
 - **Secure ShellFish**: enable **Mosh** in the connection's settings.
 
@@ -172,80 +186,40 @@ The first connection still authenticates over SSH (port 22). After that, the liv
 
 ---
 
-## Part 5: Install & Configure TMUX
+## Part 5: Install & Configure tmux
 
-TMUX lets your terminal sessions survive disconnects. Essential for mobile work.
+tmux lets your terminal sessions survive disconnects. `setup.sh` installs tmux and renders `~/.tmux-bridge.conf` from `config/tmux.conf` with your configured `TMUX_WINDOW_SIZE`.
 
-### Install TMUX on Mac
-
+To install tmux manually:
 ```bash
 brew install tmux
 ```
 
-### Create TMUX Configuration
+The bridge uses a **dedicated tmux socket** (`TMUX_SOCKET=bridge` by default) to isolate bridge sessions from any other tmux on the host. This means `tmux ls` (without `-L bridge`) does not show bridge sessions, and a stray `tmux kill-server` cannot clobber them.
 
-Create `~/.tmux.conf`:
-
+**All tmux commands for the bridge use `tmux -L bridge`:**
 ```bash
-cat > ~/.tmux.conf << 'EOF'
-# Remap prefix from 'C-b' to 'C-a' (easier on phone)
-unbind C-b
-set-option -g prefix C-a
-bind-key C-a send-prefix
-
-# Enable mouse support (helpful on terminal apps)
-set -g mouse on
-
-# Increase scroll history
-set -g history-limit 5000
-
-# Use 256 colors
-set -g default-terminal "screen-256color"
-
-# Status bar
-set -g status-bg black
-set -g status-fg white
-set -g status-left '[#S]'
-set -g status-right '%H:%M'
-
-# Auto-name windows
-set-window-option -g automatic-rename on
-
-# Don't close session when you detach
-set-option -g detach-on-destroy off
-
-# Keep-alive: refresh status every 30 seconds
-set -g status-interval 30
-
-# Pane borders
-set -g pane-border-style fg=colour240
-set -g pane-active-border-style fg=colour51
-EOF
-
-# Reload config (or restart tmux)
-tmux source-file ~/.tmux.conf
+tmux -L bridge new-session -s work    # Create session
+tmux -L bridge attach -t work          # Attach
+tmux -L bridge list-sessions           # List bridge sessions
+tmux -L bridge kill-session -t work    # Kill session
 ```
 
-**Copy the config from this repo** (see `config/tmux.conf`).
+If you set `TMUX_SOCKET=default` in `bridge.conf`, the `-L bridge` flag is omitted and the bridge shares the standard socket.
 
 ---
 
-## Part 6: Create Your First TMUX Session
+## Part 6: Create Your First tmux Session
 
-**On your Mac terminal:**
+`setup.sh` creates the session automatically. To do it manually on the dedicated socket:
 
 ```bash
-# Create a new session called "work"
-tmux new-session -s work
-
-# You're now inside TMUX. You should see a green bar at bottom.
-# Type normally. To exit:
-# Press Ctrl-a (the new prefix) then d (detach)
-# This leaves the session running on Mac
+# Create a new session called "work" on the bridge socket (detached)
+tmux -L bridge new-session -s work -d
 
 # Confirm session is running
-tmux list-sessions
-# Output: work: 1 windows (created Thu Mar 04 10:30:00 2026) [detached]
+tmux -L bridge list-sessions
+# Output: work: 1 windows (created ...) [detached]
 ```
 
 ---
@@ -255,79 +229,111 @@ tmux list-sessions
 **On your phone in your client:**
 
 1. Connect to the **"Mac"** host over mosh (configured in Part 4)
-2. You're connected to your Mac terminal — and the connection will now survive sleep/roaming
-3. Type:
+2. You're connected to your Mac terminal — the connection will survive sleep/roaming
+3. Attach to your tmux session on the dedicated socket:
    ```bash
-   tmux attach -t work
+   tmux -L bridge attach -t work
    ```
-4. You're now in your TMUX session!
+4. You're in your session.
 
-**Tip:** In Blink you can do both in one command — `mosh user@100.64.x.x -- tmux attach -t work` — so you land straight in your session.
+**One-command shortcut in Blink:**
+```bash
+mosh user@100.64.x.x -- tmux -L bridge attach -t work
+```
 
 **Test it:**
 ```bash
-# Inside TMUX on phone
+# Inside tmux on phone
 echo "Hello from phone"
 whoami
 pwd
 ```
 
-**Detach without killing session** (Ctrl-a then d):
+**Detach without killing session** (Ctrl-a then d if you used the bridge tmux config, or Ctrl-b d with the default prefix):
 ```
-Press Ctrl-a (on phone keyboard)
+Press prefix key (Ctrl-a)
 Then press d
 ```
 
-You're back at the plain Mac shell. TMUX session is still running.
+You're back at the plain Mac shell. The tmux session is still running on the bridge socket.
 
 **Reattach from any device:**
 ```bash
-tmux attach -t work
+tmux -L bridge attach -t work
 ```
+
+**Attach-or-create (ephemeral mode):**
+```bash
+tmux -L bridge new -A -s work
+```
+This creates the session if it does not exist, or attaches if it does — useful after a reboot when `PERSISTENCE=ephemeral`.
 
 ---
 
-## Part 8: Firewall Setup (Recommended)
+## Part 8: Security
 
-Secure your Mac by enabling the built-in firewall:
+### Standard tier (default)
 
+The default `SECURITY_TIER=standard` relies on three controls:
+
+1. **Key-only SSH auth** — password authentication off (configured in `sshd_config`).
+2. **Tailnet ACLs** — the highest-leverage control. Restrict which Tailscale devices may reach the SSH/mosh ports using [Tailscale ACL policies](https://tailscale.com/kb/1018/acls/). Without ACLs, any device on your tailnet can reach port 22 — the macOS app firewall trusts the entire Tailscale CGNAT range (`100.64.0.0/10`).
+3. **macOS app firewall** — enables application-level filtering as a baseline.
+
+To enable the macOS app firewall:
 ```bash
-# Check firewall status
-sudo defaults read /Library/Preferences/com.apple.alf globalstate
-
-# Enable firewall (if it returns 0)
 sudo defaults write /Library/Preferences/com.apple.alf globalstate -int 1
-
-# Verify it's on
-sudo defaults read /Library/Preferences/com.apple.alf globalstate
-# Should return: 1 (on)
 ```
 
-Firewall allows SSH (and mosh's UDP) on the Tailscale network automatically, since Tailscale is a trusted interface. You do **not** need to open ports 60000–61000 to the public internet — mosh's UDP only travels inside the tailnet.
+> **ACL note (macOS launchd constraint):** `ListenAddress` in `/etc/ssh/sshd_config` does NOT restrict the interface under macOS's socket-activated sshd. Interface restriction must come from pf (hardened tier) or tailnet ACLs (standard tier). See [PLATFORM-NOTES.md](PLATFORM-NOTES.md) §1.
+
+### Hardened tier
+
+`SECURITY_TIER=hardened` adds a pf packet-filter anchor that pins SSH (TCP 22) and mosh (UDP 60000–61000) to the Tailscale tunnel interface, blocking those ports on physical interfaces. Applied via `scripts/pf-anchor.sh`.
+
+```bash
+# Apply manually (setup.sh does this automatically when SECURITY_TIER=hardened)
+sudo ./scripts/pf-anchor.sh apply
+
+# Check status
+sudo ./scripts/pf-anchor.sh status
+
+# Remove
+sudo ./scripts/pf-anchor.sh disable
+```
+
+Higher complexity, macOS-specific. Worth it for higher-risk hosts. See [PLATFORM-NOTES.md](PLATFORM-NOTES.md) §2–§3 for the pf reference-counting model and why you must use `pfctl -E`/`-X` (never `-e`/`-d`).
 
 ---
 
 ## Part 9: Session Persistence
 
-To keep TMUX sessions alive across Mac reboots:
+`PERSISTENCE` in `bridge.conf` controls what happens to sessions across reboots.
 
-### Option A: Use Keep-Alive Script
+### Ephemeral (default)
 
-Copy `scripts/keepalive.sh` to your Mac:
+No daemon is installed. On connect, use attach-or-create to land in the session:
 
 ```bash
-cp scripts/keepalive.sh ~/bin/keepalive.sh
-chmod +x ~/bin/keepalive.sh
+# In Blink (one shot):
+mosh user@100.64.x.x -- tmux -L bridge new -A -s work
 
-# Add to crontab to run every 5 minutes
-(crontab -l 2>/dev/null; echo "*/5 * * * * ~/bin/keepalive.sh") | crontab -
+# Or after connecting:
+tmux -L bridge new -A -s work
 ```
 
-### Option B: Manual
+`new -A -s <name>` attaches to the session if it exists, or creates it if it does not. After a Mac reboot the session is gone, but this command recreates it transparently.
 
-Just start TMUX after each reboot:
+### Keepalive
+
+`PERSISTENCE=keepalive` installs a LaunchAgent that recreates the tmux session after a reboot. `setup.sh` handles this automatically.
+
+> **Security caveat:** A keepalive session that is useful across a reboot typically implies enabling **auto-login**, which is a real security downgrade: physical access to the Mac boots straight into a session and interacts with disk encryption. Enable auto-login deliberately, if at all.
+
+To uninstall the LaunchAgent manually:
 ```bash
-tmux new-session -s work -d  # -d runs in background
+launchctl bootout "gui/$(id -u)/com.remote-terminal-bridge.keepalive"
+rm ~/Library/LaunchAgents/com.remote-terminal-bridge.keepalive.plist
 ```
 
 ---
@@ -338,14 +344,14 @@ tmux new-session -s work -d  # -d runs in background
 
 - [ ] Tailscale running on Mac and phone
 - [ ] `tailscale status` shows Mac with `100.64.x.x` IP
-- [ ] SSH enabled on Mac (`sudo systemsetup -getremotelogin` returns "On")
+- [ ] SSH enabled on Mac (`launchctl print system/com.openssh.sshd` shows the service is loaded)
 - [ ] mosh installed on Mac (`which mosh-server` returns a path)
-- [ ] SSH key in your client
+- [ ] Phone-generated SSH public key added via `./scripts/pubkey-add.sh`
 - [ ] Client can connect to Mac host over mosh
 - [ ] Connection survives a test: connect via mosh, lock the phone for 30s, unlock — session resumes with no reconnect
-- [ ] TMUX session created: `tmux list-sessions` shows "work"
-- [ ] Can attach from phone: `tmux attach -t work`
-- [ ] Can detach and reattach: `Ctrl-a d`, then `tmux attach -t work`
+- [ ] tmux session created: `tmux -L bridge list-sessions` shows "work"
+- [ ] Can attach from phone: `tmux -L bridge attach -t work`
+- [ ] Can detach and reattach: prefix + d, then `tmux -L bridge attach -t work`
 
 ---
 
@@ -357,22 +363,22 @@ tmux new-session -s work -d  # -d runs in background
 # Look for a line like: 100.64.123.45   yourcomputer
 ```
 
-**Termius won't connect?**
+**Client won't connect?**
 1. Check Tailscale is running on both devices
-2. Check SSH is enabled: `sudo systemsetup -getremotelogin`
-3. Check SSH key is in Termius (Part 3)
-4. Try connecting via password first to debug
+2. Check SSH is enabled: `launchctl print system/com.openssh.sshd`
+3. Check public key was added: `cat ~/.ssh/authorized_keys`
+4. Try `ssh -v user@100.64.x.x` to see verbose handshake output
 
-**TMUX won't attach?**
+**tmux won't attach?**
 ```bash
-# List all sessions
-tmux list-sessions
+# List sessions on the dedicated socket
+tmux -L bridge list-sessions
 
 # If empty, create one
-tmux new-session -s work -d
+tmux -L bridge new-session -s work -d
 
 # Then attach
-tmux attach -t work
+tmux -L bridge attach -t work
 ```
 
 See [TROUBLESHOOTING.md](TROUBLESHOOTING.md) for more issues.
@@ -382,30 +388,45 @@ See [TROUBLESHOOTING.md](TROUBLESHOOTING.md) for more issues.
 ## Next Steps
 
 - Read [ARCHITECTURE.md](ARCHITECTURE.md) to understand how this all works
-- Customize [config/tmux.conf](config/tmux.conf) for your workflow
-- Set up aliases/functions in your shell for quick commands
+- Read [PLATFORM-NOTES.md](PLATFORM-NOTES.md) for macOS-specific constraints (launchd sshd behavior, pf refcounting, PATH in daemons)
+- Customize `config/tmux.conf` for your workflow (the rendered file lives at `~/.tmux-bridge.conf`)
 - Keep Tailscale updated: `brew upgrade tailscale`
-- Keep Termius updated from App Store
+- Keep your phone client updated from the App Store
 
 ---
 
 ## Quick Reference
 
 ```bash
+# Config + setup
+cp config/bridge.conf.example bridge.conf
+./scripts/preflight.sh           # validate config + host (read-only)
+./scripts/setup.sh               # apply config (idempotent)
+
+# Add a phone's public key
+./scripts/pubkey-add.sh "ssh-ed25519 AAAA... user@phone"
+
 # Tailscale
 /Applications/Tailscale.app/Contents/MacOS/Tailscale status
+./scripts/tailscale-status.sh
 
-# mosh (connect — survives sleep/roaming)
-mosh username@100.64.x.x                          # Connect via mosh
-mosh username@100.64.x.x -- tmux attach -t work   # Connect + attach in one shot
+# mosh (connect — survives sleep/roaming, dedicated socket)
+mosh user@100.64.x.x -- tmux -L bridge attach -t work    # attach existing
+mosh user@100.64.x.x -- tmux -L bridge new -A -s work    # attach-or-create
 
-# TMUX
-tmux new-session -s <name>        # Create session
-tmux attach -t <name>              # Join session
-tmux list-sessions                 # List all
-tmux kill-session -t <name>        # Kill session
-Ctrl-a d                            # Detach (inside TMUX)
+# tmux — dedicated bridge socket
+tmux -L bridge new-session -s work -d    # Create session (detached)
+tmux -L bridge attach -t work             # Attach
+tmux -L bridge new -A -s work             # Attach-or-create
+tmux -L bridge list-sessions              # List all bridge sessions
+tmux -L bridge kill-session -t work       # Kill session
+prefix + d                                 # Detach (inside tmux)
 
 # SSH (for debugging the handshake)
-ssh -i ~/.ssh/id_ed25519 username@100.64.x.x
+ssh -v user@100.64.x.x
+
+# pf hardening (hardened tier only)
+sudo ./scripts/pf-anchor.sh apply
+sudo ./scripts/pf-anchor.sh status
+sudo ./scripts/pf-anchor.sh disable
 ```

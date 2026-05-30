@@ -16,6 +16,8 @@
 .env
 .env.local
 config/tailscale-local.txt
+# Per-host bridge settings (copied from config/bridge.conf.example). Never commit.
+/bridge.conf
 
 # Logs
 *.log

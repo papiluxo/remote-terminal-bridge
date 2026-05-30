@@ -4,18 +4,20 @@ Access your Mac's terminal from your phone over a secure, encrypted mesh network
 
 ## What Is This?
 
-A minimal, transparent setup using **Tailscale** (secure VPN), **mosh** (resilient mobile connection), and **TMUX** (session manager) to tunnel terminal access from your phone back to your Mac. Any SSH/mosh client works (Blink, Termius, Secure ShellFish).
+A minimal, transparent setup using **Tailscale** (secure VPN), **mosh** (resilient mobile connection), and **tmux** (session manager) to tunnel terminal access from your phone back to your Mac. Any SSH/mosh client works (Blink, Termius, Secure ShellFish).
 
 **Why you want this:**
-- 🔒 Encrypted end-to-end (Tailscale mesh network)
-- 📱 Works on any phone (iOS/Android)
-- 🛠️ CLI access on-the-go—run any command, script, or tool
-- 🆓 No extra subscription cost (mosh + SSH are free)
-- 📶 Connection survives sleep, Wi-Fi↔cell roaming, and lossy links (mosh) — no manual reconnect
-- 🔄 Sessions persist even if the Mac reboots you out (TMUX keeps them alive)
-- 🎯 Perfect for remote work, on-the-go coding, emergency hotfixes
+- Encrypted end-to-end (Tailscale mesh network)
+- Works on any phone (iOS/Android)
+- CLI access on-the-go — run any command, script, or tool
+- No extra subscription cost (mosh + SSH are free)
+- Connection survives sleep, Wi-Fi↔cell roaming, and lossy links (mosh) — no manual reconnect
+- Sessions persist even across full disconnects (tmux keeps them alive)
+- Perfect for remote work, on-the-go coding, emergency hotfixes
 
-> **mosh + TMUX, not either/or.** They solve different layers: **mosh** keeps the *connection* alive (it's UDP, so a sleeping/roaming phone doesn't drop it), while **TMUX** keeps the *session* alive on the Mac (survives full disconnects and reboots, gives you scrollback + multiple windows). Plain SSH drops every time your phone sleeps; mosh doesn't. Use both. SSH is still used once, for the initial handshake.
+> **mosh + tmux, not either/or.** They solve different layers: **mosh** keeps the *connection* alive (it's UDP, so a sleeping/roaming phone doesn't drop it), while **tmux** keeps the *session* alive on the Mac (survives full disconnects, gives you scrollback + multiple windows). Plain SSH drops every time your phone sleeps; mosh doesn't. Use both. SSH is still used once, for the initial handshake.
+
+---
 
 ## Quick Start (3 minutes)
 
@@ -25,52 +27,70 @@ A minimal, transparent setup using **Tailscale** (secure VPN), **mosh** (resilie
 brew install tailscale
 /Applications/Tailscale.app/Contents/MacOS/Tailscale up
 
-# Phone
-# Download from App Store (iOS) or Google Play (Android)
+# Phone: Download Tailscale from App Store (iOS) or Google Play (Android)
 # Sign in with same account as Mac
 ```
 
-### Step 2: Install a Terminal Client (Phone)
+### Step 2: Configure the bridge
+
+```bash
+cp config/bridge.conf.example bridge.conf   # edit if needed
+./scripts/preflight.sh                        # validate config + host
+./scripts/setup.sh                            # apply (idempotent)
+```
+
+`setup.sh` enables Remote Login, installs mosh and tmux if needed, renders `~/.tmux-bridge.conf`, and creates the dedicated tmux session. See [Modes & Options](#modes--options-bridgeconf) for what you can tune.
+
+### Step 3: Install a Terminal Client (Phone)
 Any mosh-capable SSH client works. Recommended:
 - **Blink Shell** (iOS) — best-in-class mosh + fastest renderer. Has a free tier; ~$20/yr to unlock everything (free via GitHub Student / edu accounts).
 - **Termius** (iOS/Android) — free tier covers this setup; the only option here for **Android**.
-- **Secure ShellFish** (iOS) — $29.99 lifetime, built-in TMUX session picker.
+- **Secure ShellFish** (iOS) — $29.99 lifetime, built-in tmux session picker.
 
 See [Recommended Clients](#recommended-clients) for the full comparison.
 
-### Step 3: Install mosh on Mac
-```bash
-brew install mosh
-```
-mosh keeps your connection alive across phone sleep and network changes. It uses SSH for the initial handshake, then runs over UDP.
+### Step 4: Add your phone's public key
 
-### Step 4: Configure SSH on Mac
-Tailscale automatically assigns your Mac an IP address on the mesh network. Find it:
-```bash
-/Applications/Tailscale.app/Contents/MacOS/Tailscale status
-```
-Look for your Mac's Tailscale IP (e.g., `100.64.x.x`).
+Generate the keypair **on your phone** (Blink, Secure ShellFish, or any shell on the phone — prefer a Secure-Enclave-backed key where your client supports it). Copy only the public key (`id_bridge.pub`) to the Mac and run:
 
-### Step 5: Add Host in Your Client
-1. Open your client (Blink/Termius/etc.)
-2. Add a new host
-3. **Address**: Your Mac's Tailscale IP
-4. **Port**: 22 (for the SSH handshake)
-5. **Username**: Your Mac username
-6. **Auth**: SSH key (recommended) or password
-7. **Enable mosh** for this host (Blink: `mosh <host>`; Termius: toggle "Mosh" in host settings)
-
-### Step 6: Start TMUX Session on Mac
 ```bash
-tmux new-session -s work
-# or attach to existing: tmux attach -t work
+./scripts/pubkey-add.sh "ssh-ed25519 AAAA... user@phone"
 ```
 
-### Step 7: Connect from Phone
-1. Open your client and connect to your Mac host (over mosh)
-2. You're in! Type `tmux attach -t work` to rejoin your session
+`pubkey-add.sh` validates the key, refuses private-key input, and appends it to `~/.ssh/authorized_keys` with correct permissions. **Never display or transfer a private key** — the private key must stay on the phone.
 
-In Blink, that's simply: `mosh user@100.64.x.x -- tmux attach -t work`
+### Step 5: Connect from Phone
+
+Add your Mac's Tailscale IP (`100.64.x.x`) as a host in your client with the key from Step 4 and mosh enabled.
+
+In Blink:
+```bash
+mosh user@100.64.x.x -- tmux -L bridge attach -t work
+```
+
+Or to attach-or-create (safe after a reboot with `PERSISTENCE=ephemeral`):
+```bash
+mosh user@100.64.x.x -- tmux -L bridge new -A -s work
+```
+
+The bridge runs on a **dedicated tmux socket** (`-L bridge`) to isolate sessions from any other tmux on the host. All tmux commands use `tmux -L bridge ...`.
+
+---
+
+## Modes & Options (bridge.conf)
+
+All options live in `bridge.conf` (copy from `config/bridge.conf.example`). Every script reads it. Edit, then re-run `./scripts/preflight.sh && ./scripts/setup.sh`.
+
+| Key | Default | What it controls |
+|-----|---------|-----------------|
+| `AUTH_MODE` | `system-sshd` | `system-sshd` (built-in OpenSSH) or `tailscale-ssh` (keyless, open-source tailscaled only — not the GUI app). `preflight.sh` detects the variant and refuses `tailscale-ssh` on the GUI install. |
+| `ENABLE_MOSH` | `true` | Whether to install mosh and use it for the resilient UDP connection layer. Set `false` for plain SSH only (not recommended — drops on every sleep/roam). |
+| `TMUX_SOCKET` | `bridge` | Dedicated socket name (`tmux -L bridge`), fully isolating bridge sessions. Set to `default` to share the standard socket. |
+| `TMUX_WINDOW_SIZE` | `latest` | `latest` = last client to attach sets size. `largest` = biggest client always wins. (Replaces legacy `aggressive-resize`.) |
+| `SECURITY_TIER` | `standard` | `standard` = key-only SSH + tailnet ACLs + app firewall. `hardened` = additionally pins SSH/mosh to the tunnel interface via `pf-anchor.sh`. |
+| `PERSISTENCE` | `ephemeral` | `ephemeral` = no daemon, use `tmux -L bridge new -A -s work` (attach-or-create) on connect. `keepalive` = LaunchAgent recreates session after reboot (security caveat: typically requires auto-login). |
+
+See `config/bridge.conf.example` for the authoritative comments, and [SETUP.md](SETUP.md) for the full walkthrough.
 
 ---
 
@@ -92,26 +112,32 @@ In Blink, that's simply: `mosh user@100.64.x.x -- tmux attach -t work`
 ┌──────┴───────┐
 │ Your Phone   │
 │ (mosh client │
-│  + TMUX)     │
+│  + tmux)     │
 └──────────────┘
 ```
 
 **Key flows:**
 - **Tailscale**: Creates secure point-to-point VPN. No relay servers by default (uses WireGuard + NAT traversal). Carries mosh's UDP inside the tunnel, so there's no public firewall hole.
-- **SSH**: Authenticates your phone to Mac (key-based auth recommended). Used for the initial mosh handshake.
-- **mosh**: Keeps the *connection* alive over UDP — survives phone sleep, Wi-Fi↔cell roaming, and lossy links, with instant local echo. Replaces plain SSH for the live session.
-- **TMUX**: Keeps your *session* alive on the Mac across full disconnects/reboots. Detach on phone, reattach on Mac or back to phone. Also gives scrollback + multiple windows (which mosh alone lacks).
+- **SSH**: Authenticates your phone to Mac (key-based auth). Used for the initial mosh handshake.
+- **mosh**: Keeps the *connection* alive over UDP — survives phone sleep, Wi-Fi↔cell roaming, and lossy links, with instant local echo.
+- **tmux**: Keeps your *session* alive on the Mac across full disconnects/reboots. Detach on phone, reattach on Mac or back on phone. Also gives scrollback + multiple windows (which mosh alone lacks).
 
 ---
 
 ## Setup in Detail
 
 See [SETUP.md](SETUP.md) for:
-- System requirements
-- SSH key-based authentication (recommended)
-- TMUX configuration template
-- Keeping sessions alive across network changes
-- Firewall/security settings
+- System requirements and the bridge.conf walkthrough
+- Generating your phone's SSH keypair and adding the public key (correct direction, no private-key transfer)
+- Dedicated tmux socket usage (`tmux -L bridge ...`)
+- Persistence: ephemeral vs keepalive, and the auto-login security caveat
+- Security tiers: standard (tailnet ACLs) vs hardened (pf-anchor.sh)
+
+See [PLATFORM-NOTES.md](PLATFORM-NOTES.md) for macOS-specific constraints:
+- Why `ListenAddress` in sshd_config has no effect under launchd socket activation
+- The correct headless method for enabling Remote Login (launchctl vs systemsetup)
+- pf reference-counting (`pfctl -E`/`-X`, never `-e`/`-d`)
+- Absolute binary paths in launchd agents
 
 ---
 
@@ -120,8 +146,8 @@ See [SETUP.md](SETUP.md) for:
 See [TROUBLESHOOTING.md](TROUBLESHOOTING.md) for:
 - Can't connect? Network debugging steps
 - Tailscale keeps dropping? ACL/firewall checks
-- TMUX session won't attach? Session management
-- SSH key issues? Key generation & permissions
+- tmux session won't attach? Socket-aware session management
+- SSH key issues? Key generation and permissions
 
 ---
 
@@ -129,7 +155,7 @@ See [TROUBLESHOOTING.md](TROUBLESHOOTING.md) for:
 
 ### Remote Dev
 ```bash
-# On phone, SSH to Mac, run:
+# On phone, attach tmux session, run:
 cd ~/projects/my-app && npm run dev
 # Monitor logs live from coffee shop
 ```
@@ -144,10 +170,10 @@ gh repo list
 ```
 
 ### Emergency Hotfixes
-SSH into production scripts, check logs, restart services—all from your phone.
+SSH into production scripts, check logs, restart services — all from your phone.
 
 ### Multi-Device Workflow
-Keep TMUX sessions running on Mac. SSH from phone to attach. Close phone, SSH from laptop to same session. Seamless.
+Keep tmux sessions running on Mac. Connect from phone to attach. Close phone, connect from laptop to same session. Seamless.
 
 ---
 
@@ -157,11 +183,27 @@ The connection layer is **mosh** — pick a client with mature mosh support.
 
 | Client | Platform | mosh | Cost | Notes |
 |--------|----------|------|------|-------|
-| **Blink Shell** | iOS only | ✅ Mature, native | Free tier; ~$20/yr full (free via GitHub Student/edu) | Power-user pick: fastest renderer, real keyboard shortcuts |
-| **Termius** | iOS + Android | ✅ Supported | Free tier covers this; ~$119/yr Pro | Only option for **Android**. Free tier is enough here |
-| **Secure ShellFish** | iOS only | ✅ Supported | $29.99 lifetime | Built-in TMUX session picker, Files.app integration |
+| **Blink Shell** | iOS only | Mature, native | Free tier; ~$20/yr full (free via GitHub Student/edu) | Power-user pick: fastest renderer, real keyboard shortcuts, Secure Enclave key support |
+| **Termius** | iOS + Android | Supported | Free tier covers this; ~$119/yr Pro | Only option for **Android**. Free tier is enough here |
+| **Secure ShellFish** | iOS only | Supported | $29.99 lifetime | Built-in tmux session picker, Files.app integration, Secure Enclave key support |
 
-**Short version:** on iOS, use **Blink** (best mosh + renderer). On Android, use **Termius**. The free tier of either is enough for this setup.
+**Short version:** on iOS, use **Blink** (best mosh + renderer, Secure Enclave keys). On Android, use **Termius**. The free tier of either is enough for this setup.
+
+---
+
+## Security
+
+**Standard tier (default):**
+- Key-only SSH auth — no passwords
+- Tailnet ACLs — the highest-leverage control: restrict which Tailscale devices may reach SSH/mosh (without ACLs, the macOS app firewall trusts the entire `100.64.0.0/10` CGNAT range)
+- macOS app firewall — application-level baseline
+
+**Hardened tier (`SECURITY_TIER=hardened`):**
+- All of the above, plus a pf packet-filter anchor that pins SSH/mosh to the Tailscale tunnel interface (`scripts/pf-anchor.sh`). Blocks the same ports on physical interfaces. See [PLATFORM-NOTES.md](PLATFORM-NOTES.md) for the pf reference-counting model.
+
+**Key generation:**
+- Generate keypairs **on the phone** — prefer Secure-Enclave-backed (non-exportable) where the client supports it (Blink, Secure ShellFish)
+- Never display or transfer a private key; `scripts/pubkey-add.sh` enforces this on the Mac side
 
 ---
 
@@ -169,36 +211,24 @@ The connection layer is **mosh** — pick a client with mature mosh support.
 
 ```
 remote-terminal-bridge/
-├── README.md                 # This file
-├── SETUP.md                  # Detailed setup guide
-├── TROUBLESHOOTING.md        # Error solutions
-├── ARCHITECTURE.md           # Technical deep-dive
+├── README.md                  # This file
+├── SETUP.md                   # Detailed setup guide
+├── TROUBLESHOOTING.md         # Error solutions
+├── ARCHITECTURE.md            # Technical deep-dive
+├── PLATFORM-NOTES.md          # macOS-specific constraints (launchd, pf, PATH)
 ├── config/
-│   ├── tmux.conf             # Recommended TMUX config
-│   └── tailscale-config.txt  # Tailscale settings reference
+│   ├── bridge.conf.example    # Single config surface — copy to bridge.conf
+│   └── tmux.conf              # Bridge tmux config template (rendered to ~/.tmux-bridge.conf)
 ├── scripts/
-│   ├── keepalive.sh          # Session persistence helper
-│   ├── ssh-copy-key.sh       # SSH key setup automation
-│   └── tailscale-status.sh   # Debug script
-└── LICENSE                   # MIT
+│   ├── preflight.sh           # Validate config + host (read-only)
+│   ├── setup.sh               # Apply config idempotently
+│   ├── pubkey-add.sh          # Add phone public key to authorized_keys
+│   ├── pf-anchor.sh           # Hardened-tier pf anchor (apply|status|disable)
+│   ├── keepalive.sh           # Session persistence helper (used by LaunchAgent)
+│   ├── tailscale-status.sh    # Debug script
+│   └── ssh-copy-key.sh        # (legacy)
+└── LICENSE                    # MIT
 ```
-
----
-
-## Security Notes
-
-✅ **What's secure:**
-- Tailscale uses WireGuard (modern, audited encryption)
-- SSH key-based auth recommended (not passwords)
-- Traffic never touches public internet relay (Tailscale direct by default)
-- Each device is isolated on private mesh network
-
-⚠️ **Your responsibility:**
-- Keep Tailscale running on both devices
-- Use strong SSH keys (4096-bit RSA or Ed25519)
-- Don't share your SSH key
-- Run firewall on Mac (`sudo defaults write /Library/Preferences/com.apple.alf globalstate -int 1`)
-- Keep Tailscale + Termius updated
 
 ---
 
@@ -208,25 +238,28 @@ remote-terminal-bridge/
 A: No. Free tier is unlimited. You only pay if you need Team features (advanced ACLs, audit logs).
 
 **Q: Does this work on other platforms?**
-A: Yes. Tailscale runs on Linux, Windows, iOS, Android. This guide is Mac-focused, but principle is identical.
+A: Yes. Tailscale runs on Linux, Windows, iOS, Android. This guide is Mac-focused, but the principle is identical.
 
 **Q: Can I access my Mac from other phones?**
-A: Yes. Use same Tailscale account on any device, add SSH host once in Termius.
+A: Yes. Add each phone's public key via `./scripts/pubkey-add.sh`. Each phone generates its own keypair.
 
 **Q: Is my data secure?**
-A: Yes. Tailscale encrypts all traffic. SSH adds another auth layer. Combined: very secure.
+A: Yes. Tailscale encrypts all traffic via WireGuard. SSH key auth adds an auth layer. Tighten tailnet ACLs for the highest-leverage control.
 
 **Q: What if I disconnect and reconnect?**
-A: With mosh, brief drops (phone sleep, network roam) aren't real disconnects — the connection just resumes, no action needed. For a full disconnect (mosh closed, or Mac rebooted you out), the TMUX session stays alive on Mac: reconnect and run `tmux attach -t <session>` to land in the same terminal state.
+A: With mosh, brief drops (phone sleep, network roam) aren't real disconnects — the connection resumes automatically, no action needed. For a full disconnect (mosh closed, or Mac rebooted), the tmux session stays alive on the Mac. Reconnect and run `tmux -L bridge new -A -s work` to land back in the same terminal state.
 
-**Q: Do I need mosh if I already have TMUX?**
-A: Yes — they cover different layers. TMUX keeps the *session* alive on the Mac, but plain SSH still drops its *connection* every time your phone sleeps or switches networks, forcing a manual reconnect + reattach. mosh keeps the connection itself alive over UDP. Use both together.
+**Q: Do I need mosh if I already have tmux?**
+A: Yes — they cover different layers. tmux keeps the *session* alive on the Mac, but plain SSH still drops its *connection* every time your phone sleeps or switches networks, forcing a manual reconnect + reattach. mosh keeps the connection itself alive over UDP. Use both.
 
 **Q: Does mosh open a firewall hole?**
 A: No. mosh's UDP (ports 60000–61000) rides inside the Tailscale tunnel to your Mac's `100.64.x.x` address — it stays as private as your SSH. Nothing is exposed to the public internet.
 
 **Q: Can I use public Wi-Fi?**
 A: Yes. Tailscale encrypts everything, so public Wi-Fi is safe.
+
+**Q: Why `tmux -L bridge` instead of just `tmux`?**
+A: `TMUX_SOCKET=bridge` (the default) runs bridge sessions on a dedicated socket, fully isolated from any other tmux on the host. `tmux ls` (without `-L bridge`) won't show bridge sessions, and a stray `tmux kill-server` can't clobber them. Set `TMUX_SOCKET=default` in `bridge.conf` to share the standard socket if you prefer simplicity.
 
 ---
 
@@ -246,7 +279,7 @@ MIT. See [LICENSE](LICENSE).
 
 - **Tailscale**: https://tailscale.com/
 - **mosh** (mobile shell): https://mosh.org/
-- **TMUX**: https://github.com/tmux/tmux
+- **tmux**: https://github.com/tmux/tmux
 - **OpenSSH**: https://www.openssh.com/
 - **Blink Shell**: https://blink.sh/
 - **Termius**: https://www.termius.com/

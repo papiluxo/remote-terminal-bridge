@@ -1,0 +1,99 @@
+# ============================================================================
+# Remote Terminal Bridge — configuration surface
+# ============================================================================
+# Copy this file to `bridge.conf` and edit. Every script in scripts/ reads it:
+#
+#   cp config/bridge.conf.example bridge.conf
+#   ./scripts/preflight.sh        # validate this config + the host
+#   ./scripts/setup.sh            # apply it (idempotent)
+#
+# `bridge.conf` is gitignored — it is your local machine's settings, not the
+# repo's. This .example file is the documented template.
+#
+# These are OPTIONS, not corrections. The default values reproduce the repo's
+# opinionated path (Tailscale + system sshd + mosh + tmux). Change only what
+# your host/threat-model needs.
+# ============================================================================
+
+
+# ---------------------------------------------------------------------------
+# AUTH_MODE — how the phone authenticates to the Mac.  (§1)
+# ---------------------------------------------------------------------------
+#   system-sshd    Default. Universal. Uses macOS's built-in OpenSSH + your key.
+#                  Works on every Tailscale distribution.
+#   tailscale-ssh  Keyless: Tailscale's built-in SSH server (`tailscale up
+#                  --ssh`) handles auth via the tailnet, no SSH keys to manage.
+#                  ONLY available on the open-source `tailscaled` build — NOT
+#                  the GUI / App Store ("macsys") app. preflight.sh detects your
+#                  variant and refuses this mode on a GUI install.
+AUTH_MODE=system-sshd
+
+
+# ---------------------------------------------------------------------------
+# ENABLE_MOSH — mobile-resilience layer.  (§2)
+# ---------------------------------------------------------------------------
+#   true   Default. Install/use mosh so the connection survives phone sleep and
+#          Wi-Fi<->cellular roaming. UDP 60000-61000 rides inside the Tailscale
+#          tunnel, so no public firewall hole is opened.
+#   false  Plain SSH only (drops on every sleep/roam — not recommended for
+#          phone use).
+ENABLE_MOSH=true
+
+
+# ---------------------------------------------------------------------------
+# TMUX_SOCKET — session-socket isolation.  (§4)
+# ---------------------------------------------------------------------------
+# Name of the dedicated tmux socket the bridge runs on (`tmux -L <name>`).
+# A dedicated socket + its own config fully isolates the bridge's sessions from
+# any other tmux on the host: `tmux ls` and a stray `kill-server` can't clobber
+# each other. Attach from the phone with:  tmux -L bridge attach -t work
+#
+# Set to the literal word `default` to share the standard socket instead
+# (simpler for a single-user host that runs no other tmux).
+TMUX_SOCKET=bridge
+
+
+# ---------------------------------------------------------------------------
+# TMUX_WINDOW_SIZE — multi-client takeover policy.  (§5)
+# ---------------------------------------------------------------------------
+# When a phone and a desktop attach the SAME session at once, who dictates size?
+#   latest    Default. The last client to attach sets the size (the "take over
+#             when I'm back" use case — your desktop wins when you sit down).
+#   largest   The largest attached client always wins (desktop never shrinks).
+# (Replaces the legacy `aggressive-resize`, which is superseded on modern tmux.)
+TMUX_WINDOW_SIZE=latest
+
+
+# ---------------------------------------------------------------------------
+# SECURITY_TIER — network-exposure posture.  (§6)
+# ---------------------------------------------------------------------------
+#   standard  Default (recommended). Key-only SSH + tailnet ACLs (restrict WHICH
+#             tailnet devices may reach the SSH/mosh ports) + the macOS app
+#             firewall. The ACL tightening is the single highest-leverage
+#             control — without it the firewall trusts the entire Tailscale
+#             CGNAT range (100.64.0.0/10).
+#   hardened  Additionally pin the SSH/mosh ports to the tunnel interface with a
+#             pf packet-filter anchor (anti-spoofing included). Higher
+#             complexity, macOS-specific (see PLATFORM-NOTES.md §7). Worth it
+#             only for higher-risk hosts. Applied via scripts/pf-anchor.sh.
+SECURITY_TIER=standard
+
+
+# ---------------------------------------------------------------------------
+# PERSISTENCE — what happens to sessions across reboots.  (§8)
+# ---------------------------------------------------------------------------
+#   ephemeral  Default. No daemon. The launch command uses `tmux new -A -s
+#              <name>` (attach-or-create), so the session is recreated on your
+#              next connection — usually enough on its own.
+#   keepalive  A background agent recreates the session after reboot. NOTE: to
+#              be useful across a reboot this typically implies enabling
+#              auto-login, which is a real security downgrade (physical access
+#              boots straight into a session; interacts with disk encryption).
+#              Choose deliberately.
+PERSISTENCE=ephemeral
+
+
+# ---------------------------------------------------------------------------
+# SESSION_NAME — the tmux session the bridge creates/attaches.
+# ---------------------------------------------------------------------------
+SESSION_NAME=work
