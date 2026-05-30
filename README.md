@@ -124,6 +124,29 @@ See `config/bridge.conf.example` for the authoritative comments, and [SETUP.md](
 
 ---
 
+## Using tmux (live sessions)
+
+tmux is what makes a session *survive* independently of who's connected. The tmux **server** runs on your Mac and owns the sessions; any client — your keyboard at the desk, your phone over the bridge — just **attaches** to a session that's already alive. Detaching never stops anything; shells and running processes keep going server-side.
+
+The bridge runs on a dedicated socket, so every command is `tmux -L bridge ...`:
+
+```bash
+tmux -L bridge new -A -s work     # start (or re-attach to) a session named "work"
+#   ...do work, then detach without stopping anything:  Ctrl-a d
+tmux -L bridge ls                 # list bridge sessions
+tmux -L bridge attach -t work     # re-attach from any device (Mac or phone)
+tmux -L bridge new -s build       # a second, parallel session
+```
+
+Inside a session: `Ctrl-a c` new window · `Ctrl-a n`/`p` next/prev window · `Ctrl-a "` / `Ctrl-a %` split panes · `Ctrl-a d` detach. (Prefix is `Ctrl-a`, set in the bridge config.)
+
+**The point:** start several sessions at your desk, walk away, then from your phone (`mosh user@100.64.x.x -- tmux -L bridge attach -t work`) you land in the **exact same live session** — same scrollback, same commands still running, in real time. Run 4–8 sessions and monitor them all from your phone.
+
+> **tmux vs. Claude Code's `/resume` — they're not the same.**
+> `/resume` reloads a Claude **conversation** from its saved transcript into a *brand-new* process — great for picking a chat back up later. **tmux** reattaches to the **actual live process and whole terminal** — the only one that gives you real-time, in-flight continuity (a build streaming, a long agent run, a dev server, `htop`, *non-Claude* commands) and multiple live sessions at once. For pure turn-based chat, `/resume` is enough; for watching live work or many parallel sessions, use tmux.
+
+---
+
 ## Setup in Detail
 
 See [SETUP.md](SETUP.md) for:
