@@ -224,18 +224,18 @@ Phone sees it too (shared pane)
 │ MAC                                         │
 │ SSH daemon spawns bash on Mac               │
 │ $> whoami                                   │
-│ johnsonpampers                              │
+│ youruser                                    │
 └───────────────┬────────────────────────────┘
                 │
          Packet #3: Output sent back to phone
-         "johnsonpampers\n"
+         "youruser\n"
          (encrypted through Tailscale)
                 │
 ┌───────────────▼────────────────────────────┐
 │ PHONE                                       │
 │ Termius displays:                           │
 │ $> whoami                                   │
-│ johnsonpampers                              │
+│ youruser                                    │
 │                                             │
 │ 2. User types: npm run dev                  │
 └───────────────┬────────────────────────────┘

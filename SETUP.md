@@ -169,7 +169,7 @@ Copy that single line. Then on the Mac, run:
    - **Label**: "Mac" (or your computer name)
    - **Address**: Your Mac's Tailscale IP (from `tailscale status`, e.g., `100.64.123.45`)
    - **Port**: 22
-   - **Username**: Your Mac username (e.g., `johnsonpampers`)
+   - **Username**: Your Mac username (e.g., `youruser`)
    - **Authentication**: Select the SSH key you generated on your phone (Part 3)
 3. Save
 
